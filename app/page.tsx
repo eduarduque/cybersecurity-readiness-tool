@@ -6,11 +6,11 @@ export default function Home() {
     <main className="flex min-h-screen items-center justify-center bg-slate-950 p-8 text-slate-100">
       <div className="max-w-xl rounded-xl border border-slate-800 bg-slate-900 p-8 shadow-lg">
         <h1 className="mb-3 flex items-center gap-2 text-2xl font-semibold">
-          <ShieldCheck className="h-7 w-7 text-emerald-400" />
+          <ShieldCheck aria-hidden className="h-7 w-7 text-emerald-400" />
           Hunter Cyber Assessment
         </h1>
         <p className="mb-6 text-slate-300">
-          Evaluate your security posture in a fast, guided assessment.
+          Answer five yes-or-no questions, get a score out of 100, and see what to fix first.
         </p>
         <Link
           href="/assessment"
