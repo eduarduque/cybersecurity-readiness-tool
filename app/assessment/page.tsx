@@ -1,306 +1,182 @@
 "use client";
 
-import { FormEvent, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { type FormEvent, useState } from "react";
 import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
-import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import { type Answer, questions } from "@/lib/assessment";
+import Results from "./results";
 
-type AnswerValue = "Yes" | "No" | null;
-
-type Question = {
-  id: string;
-  prompt: string;
-  description: string;
-};
-
-const questions: Question[] = [
-  {
-    id: "two_factor_auth",
-    prompt: "Do you enable two-factor authentication (2FA) on critical accounts?",
-    description: "Covers email, banking, social, and work accounts.",
-  },
-  {
-    id: "password_manager",
-    prompt: "Do you use a password manager with unique passwords?",
-    description: "Avoiding password reuse reduces credential stuffing risk.",
-  },
-  {
-    id: "regular_backups",
-    prompt: "Do you keep regular, tested backups of important data?",
-    description: "Backups are essential for ransomware and hardware recovery.",
-  },
-  {
-    id: "software_updates",
-    prompt: "Do you keep devices and software updated automatically?",
-    description: "Most attacks exploit known vulnerabilities with available patches.",
-  },
-  {
-    id: "phishing_checks",
-    prompt: "Do you verify suspicious emails and links before clicking?",
-    description: "Phishing awareness is one of the strongest daily defenses.",
-  },
-];
-
-const dbSchema = process.env.NEXT_PUBLIC_SUPABASE_SCHEMA ?? "public";
-const profilesTable =
-  process.env.NEXT_PUBLIC_SUPABASE_PROFILES_TABLE ?? "profiles";
-const assessmentsTable =
-  process.env.NEXT_PUBLIC_SUPABASE_ASSESSMENTS_TABLE ?? "assessments";
+const inputClass =
+  "w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none ring-emerald-400 placeholder:text-slate-500 focus:ring-2";
 
 export default function AssessmentPage() {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [subscribe, setSubscribe] = useState(false);
   const [step, setStep] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, AnswerValue>>(
-    () =>
-      Object.fromEntries(
-        questions.map((question) => [question.id, null as AnswerValue])
-      ) as Record<string, AnswerValue>
-  );
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [warningMessage, setWarningMessage] = useState("");
+  const [answers, setAnswers] = useState<Record<string, Answer>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<{ score: number; saved: boolean } | null>(null);
 
+  // One step per question, then a last step for contact details
+  const isContactStep = step === questions.length;
   const question = questions[step];
-  const progress = ((step + 1) / questions.length) * 100;
+  const totalSteps = questions.length + 1;
 
-  const score = useMemo(
-    () =>
-      Object.values(answers).reduce(
-        (total, answer) => total + (answer === "Yes" ? 20 : 0),
-        0
-      ),
-    [answers]
-  );
+  function go(to: number) {
+    setError("");
+    setStep(to);
+  }
 
-  const setAnswer = (value: Exclude<AnswerValue, null>) => {
-    setAnswers((previous) => ({ ...previous, [question.id]: value }));
-    setErrorMessage("");
-  };
-
-  const goNext = () => {
-    if (!answers[question.id]) {
-      setErrorMessage("Select an answer before continuing.");
-      return;
-    }
-
-    setErrorMessage("");
-    setStep((previous) => Math.min(previous + 1, questions.length - 1));
-  };
-
-  const goBack = () => {
-    setErrorMessage("");
-    setStep((previous) => Math.max(previous - 1, 0));
-  };
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setErrorMessage("");
-    setWarningMessage("");
-
-    if (!email.trim()) {
-      setErrorMessage("Please enter your email.");
-      return;
-    }
-    if (!name.trim()) {
-      setErrorMessage("Please enter your name.");
+    if (!isContactStep) {
+      if (answers[question.id]) go(step + 1);
+      else setError("Select an answer before continuing.");
       return;
     }
 
-    const unanswered = questions.some((item) => !answers[item.id]);
-    if (unanswered) {
-      setErrorMessage("Please answer all questions before submitting.");
-      return;
-    }
-
-    setIsSubmitting(true);
-
+    setSubmitting(true);
+    setError("");
     try {
-      if (!isSupabaseConfigured || !supabase) {
-        throw new Error(
-          "Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY."
-        );
-      }
-
-      const normalizedName = name.trim();
-      const normalizedEmail = email.trim().toLowerCase();
-      const { error: profileError } = await supabase
-        .schema(dbSchema)
-        .from(profilesTable)
-        .upsert(
-          { email: normalizedEmail, name: normalizedName },
-          { onConflict: "email" }
-        );
-
-      if (profileError) {
-        // Some schemas only have email in profiles. Retry with email-only.
-        const { error: profileRetryError } = await supabase
-          .schema(dbSchema)
-          .from(profilesTable)
-          .upsert({ email: normalizedEmail }, { onConflict: "email" });
-
-        if (profileRetryError) {
-          setWarningMessage(
-            `Profile email was not saved in ${dbSchema}.${profilesTable}: ${profileRetryError.message}`
-          );
-        }
-      }
-
-      const { error: assessmentError } = await supabase
-        .schema(dbSchema)
-        .from(assessmentsTable)
-        .insert({
-          email: normalizedEmail,
-          score,
-          answers: {
-            ...answers,
-            meta: {
-              name: normalizedName,
-            },
-          },
-        });
-
-      if (assessmentError) {
-        throw new Error(
-          `Could not save assessment in ${dbSchema}.${assessmentsTable}: ${assessmentError.message}`
-        );
-      }
-
-      router.push(`/results?score=${score}`);
-    } catch (error) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to submit assessment. Please try again."
-      );
+      const response = await fetch("/api/assessments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, subscribe, answers }),
+      });
+      const data = await response.json();
+      if (response.ok) setResult(data);
+      else setError(data.error ?? "Something went wrong. Please try again.");
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
-  };
+  }
+
+  if (result) {
+    return (
+      <Results
+        {...result}
+        answers={answers}
+        onRestart={() => {
+          setAnswers({});
+          setResult(null);
+          setStep(0);
+        }}
+      />
+    );
+  }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 p-6 text-slate-100">
+    <main className="flex min-h-screen items-center justify-center bg-slate-950 p-4 text-slate-100 sm:p-6">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-7 shadow-xl"
+        className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-xl sm:p-7"
       >
-        <div className="mb-6 flex items-start justify-between gap-4">
-          <div>
-            <p className="mb-1 text-xs uppercase tracking-widest text-emerald-400">
-              Cybersecurity Assessment
-            </p>
-            <h1 className="flex items-center gap-2 text-2xl font-semibold">
-              <ShieldCheck className="h-6 w-6 text-emerald-400" />
-              Step {step + 1} of {questions.length}
-            </h1>
-          </div>
-          <span className="rounded-full border border-slate-700 px-3 py-1 text-sm text-slate-300">
-            Score Preview: {score}/100
-          </span>
-        </div>
-
-        <div className="mb-7 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold">
+          <ShieldCheck aria-hidden className="h-6 w-6 text-emerald-400" />
+          Cybersecurity assessment
+        </h1>
+        <p className="mb-3 mt-2 text-sm text-slate-300">
+          Step {step + 1} of {totalSteps}
+        </p>
+        <div aria-hidden className="mb-7 h-2 overflow-hidden rounded-full bg-slate-800">
           <div
             className="h-full bg-emerald-500 transition-all duration-300"
-            style={{ width: `${progress}%` }}
+            style={{ width: `${((step + 1) / totalSteps) * 100}%` }}
           />
         </div>
 
-        <label className="mb-4 block">
-          <span className="mb-2 block text-sm font-medium text-slate-200">
-            Your Name
-          </span>
-          <input
-            type="text"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="Eduardo Duque"
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none ring-emerald-400 placeholder:text-slate-500 focus:ring-2"
-            required
-          />
-        </label>
-
-        <label className="mb-6 block">
-          <span className="mb-2 block text-sm font-medium text-slate-200">
-            Your Email
-          </span>
-          <input
-            type="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="name@company.com"
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none ring-emerald-400 placeholder:text-slate-500 focus:ring-2"
-            required
-          />
-        </label>
-
-        <section className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
-          <p className="mb-2 text-lg font-semibold">{question.prompt}</p>
-          <p className="mb-5 text-sm text-slate-400">{question.description}</p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {(["Yes", "No"] as const).map((option) => {
-              const selected = answers[question.id] === option;
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setAnswer(option)}
-                  className={`rounded-md border px-4 py-3 text-left font-medium transition ${
-                    selected
-                      ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
-                      : "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500"
-                  }`}
-                >
-                  {option}
-                </button>
-              );
-            })}
+        {isContactStep ? (
+          <div className="space-y-5">
+            <div>
+              <label htmlFor="name" className="mb-2 block text-sm font-medium text-slate-200">Your name</label>
+              <input
+                id="name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                autoComplete="name"
+                maxLength={100}
+                className={inputClass}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="email" className="mb-2 block text-sm font-medium text-slate-200">Your email</label>
+              <input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                autoComplete="email"
+                maxLength={254}
+                placeholder="name@company.com"
+                className={inputClass}
+                required
+              />
+            </div>
+            <label className="flex items-start gap-3 text-sm text-slate-200">
+              <input
+                type="checkbox"
+                checked={subscribe}
+                onChange={(event) => setSubscribe(event.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-emerald-500"
+              />
+              Email me one security tip a week. You can unsubscribe at any time.
+            </label>
           </div>
-        </section>
-
-        {errorMessage && (
-          <p className="mt-4 rounded-md border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">
-            {errorMessage}
-          </p>
+        ) : (
+          <fieldset key={question.id}>
+            <legend className="text-lg font-semibold">{question.prompt}</legend>
+            <p className="mb-5 mt-2 text-sm text-slate-300">{question.description}</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {(["Yes", "No"] as const).map((option) => (
+                <label
+                  key={option}
+                  className="flex cursor-pointer items-center gap-3 rounded-md border border-slate-700 bg-slate-950 px-4 py-3 font-medium hover:border-slate-500 has-[:checked]:border-emerald-400 has-[:checked]:bg-emerald-500/20 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-emerald-400"
+                >
+                  <input
+                    type="radio"
+                    name={question.id}
+                    checked={answers[question.id] === option}
+                    onChange={() => {
+                      setAnswers((previous) => ({ ...previous, [question.id]: option }));
+                      setError("");
+                    }}
+                    className="h-4 w-4 accent-emerald-500"
+                  />
+                  {option}
+                </label>
+              ))}
+            </div>
+          </fieldset>
         )}
 
-        {warningMessage && (
-          <p className="mt-4 rounded-md border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-sm text-amber-200">
-            {warningMessage}
+        {error ? (
+          <p role="alert" className="mt-4 rounded-md border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">
+            {error}
           </p>
-        )}
+        ) : null}
 
         <div className="mt-6 flex items-center justify-between">
           <button
             type="button"
-            onClick={goBack}
-            disabled={step === 0 || isSubmitting}
+            onClick={() => go(step - 1)}
+            disabled={step === 0 || submitting}
             className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft aria-hidden className="h-4 w-4" />
             Back
           </button>
-
-          {step < questions.length - 1 ? (
-            <button
-              type="button"
-              onClick={goNext}
-              disabled={isSubmitting}
-              className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-70"
-            >
-              Next
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="rounded-md bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-70"
-            >
-              {isSubmitting ? "Submitting..." : "Submit Assessment"}
-            </button>
-          )}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-70"
+          >
+            {submitting ? "Scoring…" : isContactStep ? "See my score" : "Next"}
+            {isContactStep ? null : <ChevronRight aria-hidden className="h-4 w-4" />}
+          </button>
         </div>
       </form>
     </main>
